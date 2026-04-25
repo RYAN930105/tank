@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <title>戰車大對決 - 最終性能修正版</title>
+    <style>
+        body { font-family: "Microsoft JhengHei", sans-serif; background: #222; color: white; display: flex; flex-direction: column; align-items: center; margin: 0; user-select: none; }
+        #game-container { position: relative; width: 800px; height: 600px; margin-top: 10px; border: 4px solid #555; background: #333; overflow: hidden; }
+        .ui-screen { position: absolute; inset: 0; background: rgba(0,0,0,0.85); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 100; }
+        .hidden { display: none !important; }
+        
+        #build-area { 
+            position: relative; width: 350px; height: 400px; 
+            background: rgba(255,255,255,0.05); border: 2px solid #888;
+            display: grid; grid-template-columns: repeat(7, 50px); grid-template-rows: repeat(8, 50px);
+            margin-bottom: 120px;
+        }
+        .grid-cell { width: 50px; height: 50px; border: 1px solid rgba(255,255,255,0.1); box-sizing: border-box; position: relative; cursor: pointer; }
+        .grid-cell:hover { background: rgba(255,255,255,0.2); }
+        .part-img { position: absolute; width: 100%; height: 100%; top: 0; left: 0; pointer-events: none; }
+        .weapon-layer { width: 80%; height: 80%; top: 10%; left: 10%; z-index: 10; }
+
+        .build-panel { position: absolute; bottom: 0; width: 100%; height: 110px; background: #444; display: flex; justify-content: center; align-items: center; gap: 10px; border-top: 2px solid #666; z-index: 110; }
+        .shop-item { font-size: 12px; text-align: center; cursor: pointer; background: #555; padding: 5px; border-radius: 5px; width: 70px; }
+        .shop-item.active { background: #e67e22; }
+        .shop-item img { width: 30px; height: 30px; pointer-events: none; }
+        
+        #action-menu { position: absolute; background: #222; border: 2px solid #fff; padding: 5px; z-index: 1000; }
+        .menu-btn { display: block; width: 100%; padding: 5px; margin: 2px 0; cursor: pointer; }
+        .btn { padding: 10px 20px; cursor: pointer; background: #e67e22; border: none; color: white; margin: 10px; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <div id="start-screen" class="ui-screen">
+        <h1>戰車大對決</h1>
+        <div>起始金額：<input type="number" id="start-money" value="1500" style="width: 80px;"></div>
+        <button class="btn" onclick="startGame('PVP')">兩人對戰</button>
+        <button class="btn" onclick="startGame('PVE')">打機器人</button>
+    </div>
+
+    <div id="build-screen" class="ui-screen hidden">
+        <div style="margin-bottom: 5px;"><span id="player-turn-text">玩家 1 建造中</span> | <span id="current-money"></span></div>
+        <div id="build-area"></div>
+        <div class="build-panel">
+            <div class="shop-item active" id="t-body" onclick="selectTool('body')"><img src="方形車體.png" draggable="false"><br>車體 $100</div>
+            <div class="shop-item" id="t-tire" onclick="selectTool('tire')"><img src="圓形輪胎.png" draggable="false"><br>輪胎 $150</div>
+            <div class="shop-item" id="t-cannon" onclick="selectTool('cannon')"><img src="加農炮.png" draggable="false"><br>加農 $200</div>
+            <div class="shop-item" id="t-bomb" onclick="selectTool('bomb')"><img src="大砲.png" draggable="false"><br>大砲 $250</div>
+            <div class="shop-item" id="t-laser" onclick="selectTool('laser')"><img src="雷射砲.png" draggable="false"><br>雷射 $300</div>
+            <button class="btn" onclick="nextPhase()">完成</button>
+        </div>
+    </div>
+
+    <div id="action-menu" class="hidden">
+        <div id="upgrade-info" style="font-size:12px; color:#ff9;"></div>
+        <button class="menu-btn" id="m-up">升級</button>
+        <button class="menu-btn" id="m-sell">原價賣掉</button>
+        <button class="menu-btn" onclick="closeMenu()">取消</button>
+    </div>
+
+    <canvas id="gameCanvas" width="800" height="600" class="hidden"></canvas>
+    <div id="result-screen" class="ui-screen hidden">
+        <h2 id="winner-text"></h2>
+        <button class="btn" onclick="location.reload()">再玩一次</button>
+    </div>
+</div>
+
+<script>
+const CONFIG = {
+    gridW: 7, gridH: 8,
+    prices: { body: 100, tire: 150, cannon: 200, bomb: 250, laser: 300 },
+    stats: {
+        body: { hp: 120 }, tire: { hp: 50, speed: 2 },
+        cannon: { atk: 45, cd: 900, color: 'red' },
+        bomb: { atk: 25, cd: 2500, color: 'yellow' },
+        laser: { atk: 12, cd: 3000, color: 'purple' }
+    }
+};
+
+let gameMode = 'PVP', currentStep = 1;
+let p1Data = { money: 0, parts: [] }, p2Data = { money: 0, parts: [] };
+let selectedTool = 'body', images = {};
+
+['加農炮', '大砲', '雷射砲', '方形車體', '圓形輪胎', '背景'].forEach(n => {
+    images[n] = new Image(); images[n].src = n + '.png';
+});
+
+function startGame(mode) {
+    gameMode = mode;
+    let m = parseInt(document.getElementById('start-money').value);
+    p1Data.money = m; p2Data.money = mode === 'PVE' ? m + 500 : m;
+    document.getElementById('start-screen').classList.add('hidden');
+    document.getElementById('build-screen').classList.remove('hidden');
+    initInitialTank(p1Data);
+    renderGrid();
+}
+
+function initInitialTank(data) {
+    [{x:2,y:6},{x:3,y:6}].forEach(p => {
+        data.parts.push({ x: p.x, y: p.y, type: 'body', lv: 1 });
+        data.parts.push({ x: p.x, y: p.y + 1, type: 'tire', lv: 1 });
+        data.money -= (CONFIG.prices.body + CONFIG.prices.tire);
+    });
+}
+
+function selectTool(t) {
+    selectedTool = t;
+    document.querySelectorAll('.shop-item').forEach(e => e.classList.remove('active'));
+    document.getElementById('t-'+t).classList.add('active');
+}
+
+function renderGrid() {
+    const area = document.getElementById('build-area');
+    area.innerHTML = '';
+    const data = currentStep === 1 ? p1Data : p2Data;
+    document.getElementById('current-money').innerText = `剩餘: $${data.money}`;
+
+    for (let i = 0; i < 56; i++) {
+        let x = i % 7, y = Math.floor(i / 7);
+        const cell = document.createElement('div');
+        cell.className = 'grid-cell';
+        
+        let parts = data.parts.filter(p => p.x === x && p.y === y);
+        parts.sort((a,b) => (a.type === 'body' ? -1 : 1)).forEach(p => {
+            const img = document.createElement('img');
+            img.src = getImgName(p.type) + '.png';
+            img.draggable = false;
+            img.className = 'part-img' + (p.type !== 'body' && p.type !== 'tire' ? ' weapon-layer' : '');
+            if(p.lv === 2) img.style.filter = "sepia(1) saturate(2)";
+            if(p.lv === 3) img.style.filter = "hue-rotate(45deg) saturate(3)";
+            cell.appendChild(img);
+        });
+        cell.onclick = (e) => handleAction(x, y, e);
+        area.appendChild(cell);
+    }
+}
+
+function getImgName(t) {
+    return t === 'body' ? '方形車體' : t === 'tire' ? '圓形輪胎' : t === 'cannon' ? '加農炮' : t === 'bomb' ? '大砲' : '雷射砲';
+}
+
+function handleAction(x, y, e) {
+    const data = currentStep === 1 ? p1Data : p2Data;
+    let partsAtCell = data.parts.filter(p => p.x === x && p.y === y);
+
+    // 優先判定是否點擊現有組件 (開啟選單)
+    if (partsAtCell.length > 0) {
+        // 如果選的是車體但這裡已經有車體了 -> 開選單
+        // 如果選的是武器但這裡已經有武器了 -> 開選單
+        let hasSameType = partsAtCell.some(p => (selectedTool === 'body' && p.type === 'body') || (['cannon','bomb','laser'].includes(selectedTool) && ['cannon','bomb','laser'].includes(p.type)));
+        
+        if (hasSameType) {
+            showMenu(x, y, e, partsAtCell);
+            return;
+        }
+    }
+
+    // 放置邏輯
+    if (selectedTool !== 'body' && selectedTool !== 'tire') {
+        if (!data.parts.some(p => p.x === x && p.y === y && p.type === 'body')) {
+            return alert("武器必須放在車體上面！");
+        }
+    }
+    
+    if (data.money >= CONFIG.prices[selectedTool]) {
+        data.money -= CONFIG.prices[selectedTool];
+        data.parts.push({ x, y, type: selectedTool, lv: 1 });
+        renderGrid();
+    }
+}
+
+function showMenu(x, y, e, parts) {
+    const menu = document.getElementById('action-menu');
+    const data = currentStep === 1 ? p1Data : p2Data;
+    let target = parts[parts.length - 1]; 
+    
+    menu.classList.remove('hidden');
+    menu.style.left = e.pageX + 'px'; menu.style.top = e.pageY + 'px';
+    
+    let upCost = CONFIG.prices[target.type];
+    document.getElementById('upgrade-info').innerText = target.lv < 3 ? `升級需 $${upCost}` : "已滿等";
+
+    document.getElementById('m-up').onclick = () => {
+        if (target.lv < 3 && data.money >= upCost) {
+            data.money -= upCost; target.lv++; renderGrid();
+        }
+        closeMenu();
+    };
+
+    document.getElementById('m-sell').onclick = () => {
+        data.money += CONFIG.prices[target.type] * target.lv;
+        data.parts = data.parts.filter(p => p !== target);
+        renderGrid(); closeMenu();
+    };
+}
+
+function closeMenu() { document.getElementById('action-menu').classList.add('hidden'); }
+
+function nextPhase() {
+    if (currentStep === 1) {
+        if (gameMode === 'PVP') { 
+            currentStep = 2; initInitialTank(p2Data); renderGrid(); 
+            document.getElementById('player-turn-text').innerText = "玩家 2 建造中";
+        } else { generateBot(); startBattle(); }
+    } else { startBattle(); }
+}
+
+function generateBot() {
+    initInitialTank(p2Data);
+    let weapons = ['cannon', 'bomb', 'laser'];
+    
+    // 機器人加強 AI：權重邏輯
+    while(p2Data.money > 100) {
+        let rng = Math.random() * 100;
+        let bodies = p2Data.parts.filter(p => p.type === 'body');
+        
+        if (rng < 40) { // 40% 增加車體
+            let rx = Math.floor(Math.random()*5)+1, ry = Math.floor(Math.random()*2)+5;
+            if(!p2Data.parts.some(p => p.x===rx && p.y===ry && p.type==='body')) {
+                p2Data.parts.push({x:rx, y:ry, type:'body', lv:1}); p2Data.money -= 100;
+            }
+        } else if (rng < 65) { // 25% 買武器
+            if(bodies.length > 0) {
+                let b = bodies[Math.floor(Math.random()*bodies.length)];
+                let wt = weapons[Math.floor(Math.random()*3)];
+                if(p2Data.money >= CONFIG.prices[wt] && !p2Data.parts.some(p => p.x===b.x && p.y===b.y && weapons.includes(p.type))) {
+                    p2Data.parts.push({x:b.x, y:b.y, type:wt, lv:1}); p2Data.money -= CONFIG.prices[wt];
+                }
+            }
+        } else if (rng < 80) { // 15% 升級車體
+            let b = bodies.find(p => p.lv < 3);
+            if(b && p2Data.money >= 100) { b.lv++; p2Data.money -= 100; }
+        } else if (rng < 95) { // 15% 升級武器
+            let w = p2Data.parts.find(p => weapons.includes(p.type) && p.lv < 3);
+            if(w && p2Data.money >= CONFIG.prices[w.type]) { p2Data.money -= CONFIG.prices[w.type]; w.lv++; }
+        } else { // 5% 買輪胎
+            let rx = Math.floor(Math.random()*7), ry = 7;
+            if(p2Data.money >= 150 && !p2Data.parts.some(p => p.x===rx && p.y===ry && p.type==='tire')) {
+                p2Data.parts.push({x:rx, y:ry, type:'tire', lv:1}); p2Data.money -= 150;
+            }
+        }
+        if(p2Data.money < 100) break;
+    }
+}
+
+/** 戰鬥引擎 **/
+let canvas, ctx, bullets = [], p1X = 50, p2X = 450, p1V = 0, p2V = 0, p1E = [], p2E = [];
+
+function startBattle() {
+    document.getElementById('build-screen').classList.add('hidden');
+    canvas = document.getElementById('gameCanvas');
+    canvas.classList.remove('hidden');
+    ctx = canvas.getContext('2d');
+    p1E = p1Data.parts.map(p => ({ ...p, hp: (p.type==='body'?120:50)*p.lv, lastFire: 0 }));
+    p2E = p2Data.parts.map(p => ({ ...p, hp: (p.type==='body'?120:50)*p.lv, lastFire: 0 }));
+    loop();
+}
+
+let keys = {};
+window.onkeydown = (e) => keys[e.code] = true;
+window.onkeyup = (e) => keys[e.code] = false;
+
+function loop() {
+    // 檢查輪胎數量
+    let p1Tires = p1E.filter(p => p.type === 'tire').length;
+    let p2Tires = p2E.filter(p => p.type === 'tire').length;
+
+    // 輪胎沒了不能動邏輯
+    if(p1Tires > 0) {
+        if(keys['KeyA']) p1V -= 0.6; if(keys['KeyD']) p1V += 0.6;
+    } else { p1V = 0; }
+    
+    p1X += p1V; p1V *= 0.85; p1X = Math.max(0, Math.min(300, p1X));
+
+    if(p2Tires > 0) {
+        if(gameMode === 'PVP') {
+            if(keys['ArrowLeft']) p2V -= 0.6; if(keys['ArrowRight']) p2V += 0.6;
+        } else { p2V += (Math.random()-0.5)*0.8; }
+    } else { p2V = 0; }
+    
+    p2X += p2V; p2V *= 0.85; p2X = Math.max(400, Math.min(750, p2X));
+
+    fire(p1E, p1X, 1, p2E, p2X); fire(p2E, p2X, -1, p1E, p1X);
+
+    bullets.forEach((b, i) => {
+        b.x += b.vx; b.y += b.vy;
+        let targets = b.dir === 1 ? p2E : p1E;
+        let tx = b.dir === 1 ? p2X : p1X;
+        targets.forEach(p => {
+            let hitX = tx + p.x*40, hitY = 150 + p.y*40;
+            if(b.x > hitX && b.x < hitX + 40 && b.y > hitY && b.y < hitY+40) {
+                p.hp -= b.atk; bullets.splice(i, 1);
+            }
+        });
+        if(b.x < 0 || b.x > 800 || b.y < 0 || b.y > 600) bullets.splice(i, 1);
+    });
+
+    p1E = p1E.filter(p => p.hp > 0); p2E = p2E.filter(p => p.hp > 0);
+    ctx.drawImage(images['背景'], 0, 0, 800, 600);
+    drawTank(p1E, p1X); drawTank(p2E, p2X);
+    bullets.forEach(b => { ctx.fillStyle = b.color; ctx.beginPath(); ctx.arc(b.x, b.y, 4, 0, Math.PI*2); ctx.fill(); });
+
+    if(!p1E.some(p => p.type==='body')) return end("玩家 2 勝利！");
+    if(!p2E.some(p => p.type==='body')) return end("玩家 1 勝利！");
+    requestAnimationFrame(loop);
+}
+
+function fire(team, tx, dir, enemyTeam, enemyX) {
+    let now = Date.now();
+    if(enemyTeam.length === 0) return;
+    team.forEach(p => {
+        let s = CONFIG.stats[p.type];
+        if(s && s.atk && now - p.lastFire > s.cd) {
+            let myX = tx + p.x*40 + 20, myY = 150 + p.y*40 + 20;
+            let targetBody = enemyTeam[Math.floor(Math.random()*enemyTeam.length)];
+            let enX = enemyX + targetBody.x*40 + 20, enY = 150 + targetBody.y*40 + 20;
+            let angle = Math.atan2(enY - myY, enX - myX);
+            bullets.push({ x: myX, y: myY, vx: Math.cos(angle)*8, vy: Math.sin(angle)*8, atk: s.atk*p.lv, color: s.color, dir });
+            p.lastFire = now;
+        }
+    });
+}
+
+function drawTank(team, tx) {
+    team.sort((a,b) => (a.type==='body'?-1:1)).forEach(p => {
+        ctx.save();
+        if(p.lv === 2) ctx.filter = "sepia(1) saturate(2)";
+        if(p.lv === 3) ctx.filter = "hue-rotate(45deg) saturate(3)";
+        ctx.drawImage(images[getImgName(p.type)], tx + p.x*40, 150 + p.y*40, 40, 40);
+        ctx.restore();
+    });
+}
+
+function end(msg) {
+    document.getElementById('result-screen').classList.remove('hidden');
+    document.getElementById('winner-text').innerText = msg;
+}
+</script>
+</body>
+</html>
